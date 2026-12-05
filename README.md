@@ -34,14 +34,6 @@ When the module is enabled in a project, every API request made with that projec
 * The Mobile App's file upload (`action=import_app`) is controlled by the `Import File` method.
 * API methods provided by other external modules (`content=externalModule`) are controlled by REDCap's own *API Modules* user right, not by this module.
 
-Besides REDCap's standard API methods, the module also controls *Export a Survey Access Code*, *Export Field Attachments* (files attached to descriptive fields), and *Export Project Migration Data* (used by REDCap's Project Migration Tool when moving a project out of this server).
-
-**Upgrading from 2.1.x or earlier:** those three methods used to be always allowed. They are now denied for every user unless you allow them in the default rights or for individual users. In particular, the REDCap Mobile App needs *Export Field Attachments* to download descriptive-field attachments, and moving a project with the Project Migration Tool needs *Export Project Migration Data* (plus the other export methods the tool uses) for the user doing the migration.
-
-**Fixed framework issue:** older versions of the External Module Framework skipped **all** module hooks for any request whose URL contained `disable-external-module-hooks`, including API requests, so an API user could bypass this module that way. The framework now honors that flag only on its own request to disable a crashed module (framework commit `ae256930`). Servers running a framework without that change are still affected.
-
-**Known limitation:** API user rights are stored as module project settings. The module rejects changes to them made through the module configuration dialog's save, but some other framework features available to project users with Design rights change or remove a module's project settings without letting the module check them (for example *Import settings*). A user with Design rights could use them to reset users to the default rights or to alter stored rights. Only give Design rights to users you would also trust with API user rights, until the framework validates these changes.
-
 ## Configuration
 
 ### Default Rights
