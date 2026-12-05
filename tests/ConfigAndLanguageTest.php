@@ -27,9 +27,9 @@ class ConfigAndLanguageTest extends ApiUserRightsTestCase
     {
         $config = $this->config();
         $this->assertIsInt($config['framework-version']);
-        $this->assertGreaterThanOrEqual(15, $config['framework-version']);
-        // redcap_module_api_before was added in REDCap 14.1.5
-        $this->assertTrue(version_compare($config['compatibility']['redcap-version-min'], '14.1.5', '>='));
+        $this->assertGreaterThanOrEqual(16, $config['framework-version']);
+        // Framework version 16 requires REDCap 14.6.4 (redcap_module_api_before needs 14.1.5)
+        $this->assertTrue(version_compare($config['compatibility']['redcap-version-min'], '14.6.4', '>='));
         $this->assertTrue(version_compare(PHP_VERSION, $config['compatibility']['php-version-min'], '>='));
     }
 
