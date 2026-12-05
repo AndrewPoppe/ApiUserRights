@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Run from the module directory with the External Module framework's PHPUnit, e.g.:
+    /var/www/html/redcap/external_modules/vendor/bin/phpunit
+    (or <redcap>/redcap_vX.Y.Z/ExternalModules/vendor/bin/phpunit when the framework is not overridden)
+-->
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         bootstrap="../../redcap_connect.php"
+         cacheResult="false"
+         colors="true">
+    <testsuites>
+        <testsuite name="API User Rights">
+            <directory suffix="Test.php">tests</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>

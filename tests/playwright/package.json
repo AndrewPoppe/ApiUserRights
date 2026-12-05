@@ -1,10 +1,15 @@
 {
-  "devDependencies": {
-    "@playwright/test": "^1.37.1",
-    "mouse-helper": "^1.0.7",
-    "playwright": "^1.37.0",
-    "sharp": "^0.32.5",
-    "csv": "^6.3.2"
+  "name": "api-user-rights-e2e",
+  "private": true,
+  "description": "End-to-end tests for the API User Rights external module",
+  "scripts": {
+    "setup": "php setup/e2e_env.php setup",
+    "teardown": "php setup/e2e_env.php teardown",
+    "test": "playwright test",
+    "test:api": "playwright test e2e/api_enforcement.spec.js",
+    "test:ui": "playwright test e2e/ui.spec.js"
   },
-  "scripts": {}
+  "devDependencies": {
+    "@playwright/test": "1.58.1"
+  }
 }

@@ -23,8 +23,13 @@ class ApiUserRights extends \ExternalModules\AbstractExternalModule
      * methodCode: string,
      * methodCodeRC: string,
      * langCode: string,
-     * langCodeInternal: string
+     * langCodeInternal: string,
+     * ttCode?: string
      * }>
+     *
+     * Labels come from REDCap's language file ($lang[langCode]), or from this module's language file (ttCode)
+     * for methods REDCap has no label for. The English "method"/"area" values are fallbacks and are also used to
+     * convert rights stored by versions before 2.0.0 (keyed by method name), so do not change them.
      */
     static array $methods = [
         // Arms
@@ -61,7 +66,7 @@ class ApiUserRights extends \ExternalModules\AbstractExternalModule
             "data"             => "",
             "methodCode"       => "arm_delete",
             "methodCodeRC"     => "del_arms",
-            "langCode"         => "api_82",
+            "langCode"         => "api_83",
             "langCodeInternal" => ""
         ],
         // Data Access Groups
@@ -334,6 +339,19 @@ class ApiUserRights extends \ExternalModules\AbstractExternalModule
             "langCode"         => "api_81",
             "langCodeInternal" => ""
         ],
+        [
+            "area"             => "Instruments",
+            "langCodeArea"     => "global_110",
+            "method"           => "Export Field Attachments",
+            "content"          => "attachment",
+            "action"           => "export",
+            "data"             => "",
+            "methodCode"       => "attachment_export",
+            "methodCodeRC"     => "",
+            "langCode"         => "",
+            "langCodeInternal" => "",
+            "ttCode"           => "method_attachment_export"
+        ],
         // Logging
         [
             "area"             => "Logging",
@@ -415,6 +433,19 @@ class ApiUserRights extends \ExternalModules\AbstractExternalModule
             "methodCodeRC"     => "exp_proj_xml",
             "langCode"         => "api_docs_252",
             "langCodeInternal" => ""
+        ],
+        [
+            "area"             => "Projects",
+            "langCodeArea"     => "control_center_134",
+            "method"           => "Export Project Migration Data",
+            "content"          => "projectMigration",
+            "action"           => "export",
+            "data"             => "",
+            "methodCode"       => "projectMigration_export",
+            "methodCodeRC"     => "",
+            "langCode"         => "",
+            "langCodeInternal" => "",
+            "ttCode"           => "method_projectMigration_export"
         ],
         // Records
         [
@@ -556,6 +587,18 @@ class ApiUserRights extends \ExternalModules\AbstractExternalModule
         [
             "area"             => "Surveys",
             "langCodeArea"     => "dashboard_69",
+            "method"           => "Export a Survey Access Code",
+            "content"          => "surveyAccessCode",
+            "action"           => "export",
+            "data"             => "",
+            "methodCode"       => "surveyAccessCode_export",
+            "methodCodeRC"     => "exp_surv_access_code",
+            "langCode"         => "api_231",
+            "langCodeInternal" => ""
+        ],
+        [
+            "area"             => "Surveys",
+            "langCodeArea"     => "dashboard_69",
             "method"           => "Export Survey Participants",
             "content"          => "participantList",
             "action"           => "export",
@@ -690,399 +733,601 @@ class ApiUserRights extends \ExternalModules\AbstractExternalModule
     ];
 
     /**
+     * API requests (content => REDCap's computed actions) that are never gated, because they expose no project data
+     * and/or cannot be attributed to a project user, so REDCap's own checks apply:
+     * - fieldValidation: system-wide field validation types (used by the Mobile App)
+     * - appRightsCheck: Mobile App device check
+     * - authkey: Advanced Link authentication (no API token)
+     * - tableau: Tableau Web Data Connector page (its data requests are gated record exports)
+     * - mycap: participant-facing MyCap endpoint (no user token)
      *
-     * All valid content values for REDCap API
-     * @var array
+     * Any other request that does not match an entry in $methods is rejected, so API methods added by future
+     * REDCap versions stay blocked until this module knows about them.
+     * @var array<string, string[]>
      */
-    static array $content = [
-        'record',
-        'metadata',
-        'file',
-        'fileRepository',
-        'filesize',
-        'fileinfo',
-        'repeatingFormsEvents',
-        'instrument',
-        'event',
-        'arm',
-        'user',
-        'project_settings',
-        'report',
-        'authkey',
-        'version',
-        'pdf',
-        'surveyLink',
-        'surveyQueueLink',
-        'surveyReturnCode',
-        'participantList',
-        'exportFieldNames',
-        'appRightsCheck',
-        'formEventMapping',
-        'fieldValidation',
-        'attachment',
-        'project',
-        'generateNextRecordName',
-        'project_xml',
-        'dag',
-        'userDagMapping',
-        'log',
-        'tableau',
-        'mycap',
-        'userRole',
-        'userRoleMapping'
+    static array $exemptRequests = [
+        'fieldValidation' => [ 'export' ],
+        'appRightsCheck'  => [ 'export' ],
+        'authkey'         => [ 'export' ],
+        'tableau'         => [ 'display' ],
+        'mycap'           => [ 'display' ],
     ];
 
-    /**
-     * All content values actually used in standard API methods
-     * @var array
-     */
-    static array $contentUsed = [
-        'record',
-        'metadata',
-        'file',
-        'fileRepository',
-        'repeatingFormsEvents',
-        'instrument',
-        'event',
-        'arm',
-        'user',
-        'project_settings',
-        'report',
-        'version',
-        'pdf',
-        'surveyLink',
-        'surveyQueueLink',
-        'surveyReturnCode',
-        'participantList',
-        'exportFieldNames',
-        'formEventMapping',
-        'project',
-        'generateNextRecordName',
-        'project_xml',
-        'dag',
-        'userDagMapping',
-        'log',
-        'userRole',
-        'userRoleMapping'
-    ];
+    private const RIGHTS_SETTING_PREFIX  = 'allowed-api-methods-';
+    private const DEFAULT_RIGHTS_SYSTEM  = 'default-rights-json-system';
+    private const DEFAULT_RIGHTS_PROJECT = 'default-rights-json-project';
 
     public function redcap_module_ajax($action, $payload, $project_id, $record, $instrument, $event_id, $repeat_instance, $survey_hash, $response_id, $survey_queue_hash, $page, $page_full, $user_id, $group_id)
     {
         try {
-            $user   = $this->framework->getUser();
-            $rights = $user->getRights();
-            if ( ($rights['user_rights'] ?? '') != '1' ) {
-                return null;
+            if (empty($project_id) || !$this->canManageApiRights($project_id)) {
+                return [ 'status' => 'error', 'message' => $this->framework->tt('error_no_permission') ];
             }
-            if ( $action === 'getApiUserRights' ) {
-                $headerInfo = $this->getTableHeader();
-                $users      = $this->getAllUsers($project_id);
-                return [
-                    'methodOrder' => $headerInfo['methodOrder'],
-                    'methodCodes' => $headerInfo['methodCodes'],
-                    'users'       => $users
-                ];
-            } elseif ( $action === 'saveApiUserRights' ) {
-                $userToSet     = $payload['user'] ?? '';
-                $rights        = $payload['rights'] ?? [];
-                $rightsChecker = new RightsChecker($this, $userToSet, $rights);
-                if ( $rightsChecker->isValid() ) {
-                    $this->saveRights($userToSet, $rights, $project_id);
-                    return true;
-                } else {
-                    return false;
-                }
-            } elseif ( $action === 'importRightsCsv' ) {
-                $importer = new CsvImporter($this, $payload['data'] ?? '', $project_id);
-                $importer->parseCsvString();
+            $payload = is_array($payload) ? $payload : [];
+            // Like REDCap's User Rights page, users assigned to a DAG only see and manage users in their DAG
+            $groupId = $this->getManagerGroupId($project_id);
 
-                $contentsValid = $importer->contentsValid();
-                if ( $contentsValid !== true ) {
+            switch ( $action ) {
+                case 'getApiUserRights':
+                    $headerInfo = $this->getTableHeader();
                     return [
-                        'status' => 'error',
-                        'data'   => [
-                            'errors'     => $importer->errorMessages,
-                            'badUsers'   => $importer->badUsers,
-                            'badMethods' => $importer->badMethods
-                        ]
+                        'status'      => 'ok',
+                        'methodOrder' => $headerInfo['methodOrder'],
+                        'methodCodes' => $headerInfo['methodCodes'],
+                        'users'       => $this->getAllUsers($project_id, $groupId)
                     ];
-                }
-
-                if ( filter_var($payload['confirm'], FILTER_VALIDATE_BOOL) ) {
-                    $this->saveSnapshot($project_id);
-                    $this->logEvent('API User Rights Imported');
-                    return [
-                        'status' => 'ok',
-                        'data'   => $importer->import()
-                    ];
-                } else {
-                    return [
-                        'status' => 'ok',
-                        'data'   => $importer->getUpdateTable()
-                    ];
-                }
-            } elseif ( $action === 'saveApiUserRightsSnapshot' ) {
-                try {
-                    $this->saveSnapshot($project_id);
-                    return [ "success" => true, "tstext" => $this->getLastSnapshotText() ];
-                } catch ( \Throwable $e ) {
-                    $this->framework->log('Error saving snapshot', [ 'error' => $e->getMessage() ]);
-                    return [ "success" => false ];
-                }
-            } elseif ( $action === 'getSnapshotsInfo' ) {
-                try {
-                    $snapshots = $this->getSnapshotsInfo($project_id);
-                    return [ "success" => true, "snapshots" => $snapshots ];
-                } catch ( \Throwable $e ) {
-                    $this->framework->log('Error getting snapshots', [ 'error' => $e->getMessage() ]);
-                    return [ "success" => false ];
-                }
-            } elseif ( $action === 'downloadSnapshot' ) {
-                $snapshotId = $payload['snapshotId'] ?? '';
-                $data       = $this->downloadSnapshot($snapshotId, $project_id);
-                $this->logEvent('API User Rights Snapshot Downloaded', [ 'Snapshot Timestamp' => $data['ts'] ]);
-                return [ "success" => true, "snapshot" => $data['snapshot'], "tsFormatted" => $data['tsFormatted'] ];
+                case 'saveApiUserRights':
+                    return $this->saveRightsFromEditor($payload, $project_id, $groupId);
+                case 'importRightsCsv':
+                    return $this->importRightsCsv($payload, $project_id, $groupId);
+                case 'saveApiUserRightsSnapshot':
+                    $this->saveSnapshot($project_id, $groupId);
+                    return [ 'status' => 'ok', 'tstext' => $this->getLastSnapshotText($project_id) ];
+                case 'getSnapshotsInfo':
+                    return [ 'status' => 'ok', 'snapshots' => $this->getSnapshotsInfo($project_id, $groupId) ];
+                case 'downloadSnapshot':
+                    $data = $this->downloadSnapshot($payload['snapshotId'] ?? '', $project_id, $groupId);
+                    if ( $data === null ) {
+                        return [ 'status' => 'error', 'message' => $this->framework->tt('error_downloading_snapshot') ];
+                    }
+                    $this->logEvent('API User Rights Snapshot Downloaded', [ 'Snapshot Timestamp' => $data['ts'] ]);
+                    return [ 'status' => 'ok', 'snapshot' => $data['snapshot'], 'tsFormatted' => $data['tsFormatted'], 'methodCodes' => $data['methodCodes'] ];
             }
+            return [ 'status' => 'error', 'message' => $this->framework->tt('error') ];
         } catch ( \Throwable $e ) {
-            $this->framework->log('Ajax error', [ 'error' => $e->getMessage() ]);
+            $this->safeLog('Ajax error', [ 'error' => $e->getMessage() ]);
+            return [ 'status' => 'error', 'message' => $this->framework->tt('error') ];
         }
+    }
+
+    private function saveRightsFromEditor(array $payload, $projectId, ?string $groupId) : array
+    {
+        $rights        = is_array($payload['rights'] ?? null) ? $payload['rights'] : [];
+        $rightsChecker = new RightsChecker($this, (string) ($payload['user'] ?? ''), $rights, (int) $projectId, $groupId);
+        if ( !$rightsChecker->isValid() ) {
+            return [ 'status' => 'error', 'errors' => $rightsChecker->getErrorMessages() ];
+        }
+        $this->saveRights($rightsChecker->getUsername(), $rightsChecker->getCleanRights(), $projectId);
+        return [ 'status' => 'ok' ];
+    }
+
+    private function importRightsCsv(array $payload, $projectId, ?string $groupId) : array
+    {
+        $importer = new CsvImporter($this, (string) ($payload['data'] ?? ''), (int) $projectId, $groupId);
+        $importer->parseCsvString();
+
+        if ( $importer->contentsValid() !== true ) {
+            return [
+                'status' => 'error',
+                'data'   => [
+                    'errors'     => $importer->errorMessages,
+                    'badUsers'   => $importer->badUsers,
+                    'badMethods' => $importer->badMethods
+                ]
+            ];
+        }
+
+        if ( !filter_var($payload['confirm'] ?? false, FILTER_VALIDATE_BOOLEAN) ) {
+            return [ 'status' => 'ok', 'data' => $importer->getUpdateTable() ];
+        }
+
+        $this->saveSnapshot($projectId, $groupId);
+        $this->logEvent('API User Rights Imported');
+        if ( !$importer->import() ) {
+            return [ 'status' => 'error', 'data' => [ 'errors' => [ $this->framework->tt('error_importing_csv') ], 'badUsers' => [], 'badMethods' => [] ] ];
+        }
+        return [ 'status' => 'ok', 'data' => true ];
+    }
+
+    /**
+     * Super users, and project users with full User Rights privileges, may manage API user rights.
+     */
+    public function canManageApiRights($projectId) : bool
+    {
+        if ( empty($projectId) ) {
+            return false;
+        }
+        try {
+            $user = $this->framework->getUser();
+            if ( $user->isSuperUser() ) {
+                return true;
+            }
+            $rights = $user->getRights($projectId);
+            return (string) ($rights['user_rights'] ?? '') === '1';
+        } catch ( \Throwable $e ) {
+            return false;
+        }
+    }
+
+    /**
+     * The Data Access Group the current user is restricted to when managing users, or null for no restriction.
+     */
+    public function getManagerGroupId($projectId) : ?string
+    {
+        $user = $this->framework->getUser();
+        if ( $user->isSuperUser() ) {
+            return null;
+        }
+        $groupId = ($user->getRights($projectId) ?? [])['group_id'] ?? null;
+        return ($groupId === null || $groupId === '') ? null : (string) $groupId;
     }
 
     public function redcap_module_configuration_settings($project_id, $settings)
     {
-        global $lang;
         try {
-            if ( empty($project_id) ) {
-                $settingName                = 'default-rights-json-system';
-                $currentDefaultRightsString = $this->framework->getSystemSetting($settingName) ?? '{}';
-                $defaultRightsTitle         = $this->framework->tt('default_rights_title_system');
-                $defaultRightsDesc          = $this->framework->tt('default_rights_description_system');
-            } else {
-                $settingName                = 'default-rights-json-project';
-                $currentDefaultRightsString = $this->framework->getProjectSetting($settingName, $project_id) ?? '{}';
-                $defaultRightsTitle         = $this->framework->tt('default_rights_title_project');
-                $defaultRightsDesc          = $this->framework->tt('default_rights_description_project');
+            $isProject   = !empty($project_id);
+            $settingName = $isProject ? self::DEFAULT_RIGHTS_PROJECT : self::DEFAULT_RIGHTS_SYSTEM;
+            $current     = $this->decodeRightsJson($isProject
+                ? $this->framework->getProjectSetting($settingName, $project_id)
+                : $this->framework->getSystemSetting($settingName));
+            $title       = $this->framework->tt($isProject ? 'default_rights_title_project' : 'default_rights_title_system');
+            $description = $this->framework->tt($isProject ? 'default_rights_description_project' : 'default_rights_description_system');
+            $readOnly    = $isProject && !$this->canManageProjectDefaults($project_id);
+
+            $html = "<tr id='aur-default-rights-field'><td colspan='3'><p><span class='font-weight-bold'>" . $title . "</span><br>" . $description . "</p>";
+            if ( $readOnly ) {
+                $html .= "<p class='text-danger'>" . $this->framework->tt('default_rights_read_only') . "</p>";
             }
-            $currentDefaultRights = json_decode($currentDefaultRightsString, true);
-            $headerInfo           = $this->getTableHeader();
-            $odd                  = true;
-            $nameData             = "<tr id='default-rights-field'>
-                                <td colspan='3'>
-                                    <p><span class='font-weight-bold'>" . $defaultRightsTitle . "</span><br>" . $defaultRightsDesc . "</p>
-                                    <div class='row row-cols-1 row-cols-sm-2 row-cols-lg-3'>";
-            foreach ( $headerInfo['sections'] as $section => $methods ) {
+            $html .= "<div class='row row-cols-1 row-cols-sm-2 row-cols-lg-3'>";
+            $odd  = true;
+            foreach ( $this->getTableHeader()['sections'] as $section => $methods ) {
                 $cardClass = $odd ? 'odd' : 'even';
                 $odd       = !$odd;
-                $nameData .= "<div class='col card-container g-2'><div class='card h-100 " . $cardClass . "'><div class='card-body'><h5 class='card-title'>" . $section . "</h5>";
+                $html .= "<div class='col card-container g-2'><div class='card h-100 " . $cardClass . "'><div class='card-body'><h5 class='card-title'>" . $section . "</h5>";
                 foreach ( $methods as $method ) {
-                    $name     = $method["content"] . "_" . $method['action'];
-                    $checked  = ($currentDefaultRights[$name] ?? '') == '1' ? 'checked' : '';
-                    $nameData .= "<div class='form-check'><input class='form-check-input default-api-rights-input' type='checkbox' id='" . $name . "' name='" . $name . "' value='' " . $checked . "><label class='form-check-label' for='" . $name . "'>" . $lang[$method['langCode']] . "</label></div>";
+                    // No name attribute: the framework saves every named input in the dialog as a setting
+                    // (it also names unnamed inputs in rows it knows about, so the block is added after it does that)
+                    $code     = $this->framework->escape($method['methodCode']);
+                    $checked  = $this->normalizeRightValue($current[$method['methodCode']] ?? 0) === 1 ? ' checked' : '';
+                    $disabled = $readOnly ? ' disabled' : '';
+                    $html .= "<div class='form-check'><input class='form-check-input default-api-rights-input' type='checkbox' id='aur-default-" . $code . "' data-method-code='" . $code . "'" . $checked . $disabled . "><label class='form-check-label' for='aur-default-" . $code . "'>" . $this->getMethodLabel($method) . "</label></div>";
                 }
-                $nameData .= "</div></div></div>";
+                $html .= "</div></div></div>";
             }
-            $nameData .= "</div></td></tr>";
-            $scriptData = "<script>\$('tr[field=\'" . $settingName . "\']').after(\$(`" . $nameData . "`));
-            $('tr[field=\'" . $settingName . "\']').hide();
-            $('input.default-api-rights-input').change(saveDefaultRights);
-            function saveDefaultRights() {
-                const rights = {};
-                $('input.default-api-rights-input').each(function() {
-                    rights[this.id] = this.checked ? 1 : 0;
-                });
-                var rightsJson = JSON.stringify(rights);
-                $('input[name=\'" . $settingName . "\']').val(rightsJson);
-            }
-            </script><style> div.card.odd {background-color: #eee;} div.card.even {background-color: #fcfef5;}</style>";
+            $html .= "</div></td></tr>";
+
+            // The framework renders 'json' settings as a <textarea>; keep it hidden and fill it from the checkboxes.
+            // The framework renames the inputs of every settings row right after inserting the rows, so add the
+            // checkboxes afterwards, and strip any name again before saving so they are never saved as settings.
+            $script = "<script>(function () {
+                const settingName = " . json_encode($settingName) . ";
+                const row = $('tr[field=\"' + settingName + '\"]');
+                row.hide();
+                setTimeout(function () {
+                    $('#aur-default-rights-field').remove();
+                    row.after($(" . json_encode($html) . "));
+                    const inputs = $('input.default-api-rights-input');
+                    inputs.removeAttr('name').on('change', function () {
+                        const rights = {};
+                        inputs.each(function () {
+                            rights[this.dataset.methodCode] = this.checked ? 1 : 0;
+                        });
+                        row.find('[name=\"' + settingName + '\"]').val(JSON.stringify(rights));
+                    });
+                    row.closest('.modal').find('.modal-footer button.save').on('mousedown keydown', function () {
+                        inputs.removeAttr('name');
+                    });
+                }, 0);
+            })();</script><style> div.card.odd {background-color: #eee;} div.card.even {background-color: #fcfef5;}</style>";
             $settings[] = [
                 'key'  => $settingName,
-                'name' => $scriptData,
+                'name' => $script,
                 'type' => 'json'
             ];
         } catch ( \Throwable $e ) {
-            $this->framework->log('Error adding default rights config', [ 'error' => $e->getMessage() ]);
-        } finally {
-            return $settings;
+            $this->safeLog('Error adding default rights config', [ 'error' => $e->getMessage() ]);
+        }
+        return $settings;
+    }
+
+    /**
+     * Called by the framework before settings are saved from the module configuration dialog.
+     * Per-user API rights may only be changed through this module's own page, and project default rights only by
+     * users who may manage API user rights for the whole project.
+     */
+    public function validateSettings($settings)
+    {
+        $settings = is_array($settings) ? $settings : [];
+        // Allowlist of exact keys. The settings table compares keys case-, accent- and trailing-space-insensitively,
+        // so any other key (e.g. 'Allowed-API-Methods-x') could overwrite stored API rights.
+        foreach ( array_keys($settings) as $key ) {
+            if ( !$this->isAllowedConfigurationKey((string) $key) ) {
+                return $this->framework->tt('error_rights_setting_not_allowed');
+            }
+        }
+
+        foreach ( [ self::DEFAULT_RIGHTS_SYSTEM, self::DEFAULT_RIGHTS_PROJECT ] as $key ) {
+            if ( !array_key_exists($key, $settings) || $settings[$key] === null || $settings[$key] === '' ) {
+                continue;
+            }
+            if ( !$this->isValidRightsJson($settings[$key]) ) {
+                return $this->framework->tt('error_invalid_default_rights');
+            }
+        }
+
+        $projectId = $this->framework->getProjectId();
+        if ( !empty($projectId) && array_key_exists(self::DEFAULT_RIGHTS_PROJECT, $settings) ) {
+            // Compare the defaults that would actually apply (project value, else system value, else deny)
+            $systemDefaults  = $this->decodeRightsJson($this->framework->getSystemSetting(self::DEFAULT_RIGHTS_SYSTEM));
+            $currentDefaults = $this->effectiveDefaults($this->decodeRightsJson($this->framework->getProjectSetting(self::DEFAULT_RIGHTS_PROJECT, $projectId)), $systemDefaults);
+            $newDefaults     = $this->effectiveDefaults($this->decodeRightsJson($settings[self::DEFAULT_RIGHTS_PROJECT]), $systemDefaults);
+            if ( $currentDefaults !== $newDefaults && !$this->canManageProjectDefaults($projectId) ) {
+                return $this->framework->tt('error_default_rights_permission');
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Keys the module configuration dialog may save: this module's default-rights settings and the framework's own
+     * settings (e.g. 'enabled', 'reserved-language-project'). None of these can match a rights key under the
+     * settings table's collation.
+     */
+    private function isAllowedConfigurationKey(string $key) : bool
+    {
+        return $key === self::DEFAULT_RIGHTS_SYSTEM
+            || $key === self::DEFAULT_RIGHTS_PROJECT
+            || strpos($key, 'reserved-') === 0
+            || \ExternalModules\ExternalModules::isReservedSettingKey($key)
+            || \ExternalModules\ExternalModules::getSettingDetails($this->PREFIX, $key) !== null;
+    }
+
+    /**
+     * Project default rights apply to every user in the project, so users restricted to a Data Access Group may not
+     * change them.
+     */
+    public function canManageProjectDefaults($projectId) : bool
+    {
+        try {
+            return $this->canManageApiRights($projectId) && $this->getManagerGroupId($projectId) === null;
+        } catch ( \Throwable $e ) {
+            return false;
         }
     }
 
     public function redcap_module_link_check_display($project_id, $link)
     {
-        $user   = $this->framework->getUser();
-        $rights = $user->getRights();
-        if ( ($rights['user_rights'] ?? '') != '1' && !$user->isSuperUser() ) {
-            return null;
-        }
-        return $link;
+        return $this->canManageApiRights($project_id) ? $link : null;
     }
 
-    public function redcap_module_api_before($project_id, $post) : void 
+    /**
+     * Enforce API user rights. REDCap calls this just before running an API method, with $post['action'] set to the
+     * action REDCap computed (not necessarily the raw request value).
+     *
+     * Returning a string rejects the request: REDCap answers HTTP 403 in the caller's requested format. Returning
+     * null lets REDCap continue. Any unexpected error rejects the request (fail closed).
+     *
+     * @param int|string|null $project_id The project the API token belongs to (null for super API tokens)
+     * @param array $post REDCap's normalized API request
+     * @return string|null
+     */
+    public function redcap_module_api_before($project_id, $post) : ?string
     {
         try {
-
-            // If content is not valid, let REDCap handle it
-            $contentValid = $this->validateContent($post);
-            if ( !$contentValid ) {
-                return;
+            // Super API token requests (e.g. Create Project, version) have no project context
+            if ( empty($project_id) ) {
+                return null;
             }
 
-            $username = $post['username'] ?? '';
-            $pid      = $post['projectid'] ?? '';
-
-            // Invalid token, let REDCap handle it
-            if ( empty($username) || empty($pid) ) {
-                return;
+            $post    = is_array($post) ? $post : [];
+            $content = $post['content'] ?? '';
+            if ( $this->isExemptRequest($post) ) {
+                return null;
             }
 
-            // Try to determine the API method
-            $method = $this->determineApiMethod($post);
-
-            // Not a valid API method and not exempt, you shall not pass
-            if ( !$method || empty($method) ) {
-                http_response_code(400);
-                header('Content-Type: application/json');
-                // TODO: Send in the requested return format instead of always json
-                echo json_encode([ 'error' => 'Invalid request.' ]);
-                $this->framework->exitAfterHook();
-                return;
+            $username = strtolower(trim((string) ($post['username'] ?? (defined('USERID') ? USERID : ''))));
+            $method   = $this->determineApiMethod($post);
+            if ( $method === false || $username === '' ) {
+                $this->safeLog('API Method Not Recognized', [
+                    'user'       => $username,
+                    'project_id' => $project_id,
+                    'content'    => is_scalar($content) ? (string) $content : '',
+                    'action'     => is_scalar($post['action'] ?? '') ? (string) ($post['action'] ?? '') : ''
+                ]);
+                return $this->rejectionMessage('invalid_request', 'This API method is not recognized by the API User Rights module.');
             }
 
-            // Check if the user has permission to use this method
-            $methodAllowed = $this->isMethodAllowed($method, $username, $pid);
-            if ( !$methodAllowed ) {
-                $this->framework->log('API Method Not Allowed', [ 'user' => $username, 'project_id' => $pid, 'methodCode' => $method['methodCode'] ?? '', 'method' => $method['method'] ?? '' ]);
-                http_response_code(403);
-                header('Content-Type: application/json');
-                echo json_encode([ 'error' => $this->framework->tt('permission_denied') ]);
-                $this->framework->exitAfterHook();
-                return;
+            if ( $this->isMethodAllowed($method, $username, $project_id) ) {
+                return null;
             }
+
+            $this->safeLog('API Method Not Allowed', [
+                'user'       => $username,
+                'project_id' => $project_id,
+                'methodCode' => $method['methodCode'],
+                'method'     => $method['method']
+            ]);
+            return $this->rejectionMessage('permission_denied', 'You do not have permissions to use this API method.');
         } catch ( \Throwable $e ) {
-            $this->framework->log('error', [ 'error' => $e->getMessage(), 'trace' => $e->getTraceAsString() ]);
+            $this->safeLog('API enforcement error', [ 'error' => $e->getMessage() ]);
+            return $this->rejectionMessage('permission_denied', 'You do not have permissions to use this API method.');
         }
     }
 
+    public function isExemptRequest(array $post) : bool
+    {
+        $content = $post['content'] ?? '';
+        $action  = $post['action'] ?? '';
+        return is_string($content) && is_string($action)
+            && in_array($action, self::$exemptRequests[$content] ?? [], true);
+    }
+
+    private function rejectionMessage(string $key, string $fallback) : string
+    {
+        try {
+            return (string) $this->framework->tt($key);
+        } catch ( \Throwable $e ) {
+            return $fallback;
+        }
+    }
+
+    /**
+     * Find the API method for a request, using REDCap's computed content/action.
+     * @return array|false
+     */
     public function determineApiMethod(array $data)
     {
-        $content   = $data['content'] ?? '';
-        $action    = $data['action'] ?? '';
-
-        $methodArr = array_filter(self::$methods, function ($method) use ($content, $action): bool {
-            return ($method['content'] ?? '') === $content
-                && ($method['action'] ?? '') === $action;
-        });
-        return reset($methodArr);
-    }
-
-    private function isMethodAllowed(array $method, $username, $pid)
-    {
-        $allowedMethods = $this->getAllowedMethods($username, $pid);
-        if ( empty($allowedMethods) ) {
+        $content = $data['content'] ?? '';
+        $action  = $data['action'] ?? '';
+        if ( !is_string($content) || !is_string($action) || $content === '' ) {
             return false;
         }
-        return (int) $allowedMethods[$method['methodCode'] ?? ''] === 1;
+
+        // The REDCap Mobile App uploads files with action 'import_app'; treat it as Import File
+        if ( $content === 'file' && $action === 'import_app' ) {
+            $action = 'import';
+        }
+
+        foreach ( self::$methods as $method ) {
+            if ( $method['content'] === $content && $method['action'] === $action ) {
+                return $method;
+            }
+        }
+        return false;
     }
 
-    private function getAllowedMethods($username, $pid)
+    public function isMethodAllowed(array $method, $username, $pid) : bool
     {
-        $settingKey     = 'allowed-api-methods-' . $username;
-        $allowedMethods = $this->framework->getProjectSetting($settingKey, $pid);
-        if ( empty($allowedMethods) ) {
-            $allowedMethods = $this->getDefaultApiRights($pid);
-            $this->saveRights($username, $allowedMethods, $pid);
-        }
-        if ( $this->needsConversion($allowedMethods) ) {
-            $allowedMethods = $this->convertRightsFromNamesToCodes($allowedMethods);
-            $this->saveRights($username, $allowedMethods, $pid);
-        }
-        return $allowedMethods;
+        $rights = $this->getEffectiveRights((string) $username, $pid);
+        return ($rights[$method['methodCode'] ?? ''] ?? 0) === 1;
     }
 
-    public function getAllUsers($pid)
+    /**
+     * A user's API rights: their stored rights, with the default rights filling in any method that has no stored
+     * value (users without stored rights get the defaults). Nothing is written.
+     * @return array<string, int> methodCode => 0|1 for every method
+     */
+    public function getEffectiveRights(string $username, $pid) : array
     {
-        $users = $this->framework->getProject($pid)->getUsers();
+        $effective = $this->getDefaultApiRights($pid);
+        $stored    = $this->getStoredRights($username, $pid);
+        if ( $stored === null ) {
+            return $effective;
+        }
+        foreach ( array_keys($effective) as $methodCode ) {
+            if ( array_key_exists($methodCode, $stored) ) {
+                $effective[$methodCode] = $this->normalizeRightValue($stored[$methodCode]);
+            }
+        }
+        return $effective;
+    }
 
+    /**
+     * The rights explicitly stored for a user, keyed by method code, or null if none are stored.
+     */
+    public function getStoredRights(string $username, $pid) : ?array
+    {
+        $username = trim($username);
+        $value    = $this->framework->getProjectSetting(self::RIGHTS_SETTING_PREFIX . strtolower($username), $pid);
+        if ( $value === null && strtolower($username) !== $username ) {
+            // Rights saved by older versions could be keyed by the username's original case
+            $value = $this->framework->getProjectSetting(self::RIGHTS_SETTING_PREFIX . $username, $pid);
+        }
+        $value = $this->decodeRightsJson($value);
+        if ( empty($value) ) {
+            return null;
+        }
+        if ( $this->needsConversion($value) ) {
+            $value = $this->convertRightsFromNamesToCodes($value);
+        }
+        return $value;
+    }
+
+    public function getAllUsers($pid, ?string $groupId = null) : array
+    {
         $userRights = [];
-        foreach ( $users as $user ) {
-            $username           = $user->getUsername();
-            $result             = $this->getAllowedMethods($username, $pid) ?? [];
+        foreach ( $this->getProjectUsernames($pid, $groupId) as $username ) {
+            $result             = $this->getEffectiveRights($username, $pid);
             $result['username'] = $username;
-            $result['name']     = $this->getFullName($username);
+            $result['name']     = $this->getFullName($username) ?? '';
             $userRights[]       = $result;
         }
         return $userRights;
     }
 
+    /**
+     * Usernames (lowercase) of everyone with a user rights entry in the project, including users who have no
+     * REDCap account yet. Limited to one Data Access Group if $groupId is given.
+     * @return string[]
+     */
+    public function getProjectUsernames($pid, ?string $groupId = null) : array
+    {
+        $sql    = 'SELECT DISTINCT LOWER(username) AS username FROM redcap_user_rights WHERE project_id = ?';
+        $params = [ $pid ];
+        if ( $groupId !== null ) {
+            $sql      .= ' AND group_id = ?';
+            $params[] = $groupId;
+        }
+        $q         = $this->framework->query($sql . ' ORDER BY username', $params);
+        $usernames = [];
+        while ( $row = $q->fetch_assoc() ) {
+            $usernames[] = $row['username'];
+        }
+        return $usernames;
+    }
+
+    /**
+     * Whether the user has a user rights entry in the project (and in the given Data Access Group, if any).
+     */
+    public function isProjectUser(string $username, $pid, ?string $groupId = null) : bool
+    {
+        $username = strtolower(trim($username));
+        if ( $username === '' || empty($pid) ) {
+            return false;
+        }
+        $sql    = 'SELECT 1 AS found FROM redcap_user_rights WHERE project_id = ? AND LOWER(username) = ?';
+        $params = [ $pid, $username ];
+        if ( $groupId !== null ) {
+            $sql      .= ' AND group_id = ?';
+            $params[] = $groupId;
+        }
+        return $this->framework->query($sql . ' LIMIT 1', $params)->fetch_assoc() !== null;
+    }
+
     public function getFullName($username)
     {
         try {
-            $sql = 'SELECT user_firstname, user_lastname FROM redcap_user_information WHERE username = ?';
-            $q   = $this->framework->query($sql, [ $username ]);
-            if ( $q->num_rows === 0 ) {
+            $sql    = 'SELECT user_firstname, user_lastname FROM redcap_user_information WHERE username = ?';
+            $result = $this->framework->query($sql, [ $username ])->fetch_assoc();
+            if ( empty($result) ) {
                 return null;
             }
-            $result = $q->fetch_assoc();
-            $fname  = $result['user_firstname'] ?? '';
-            $lname  = $result['user_lastname'] ?? '';
-            return $fname . ' ' . $lname;
+            return trim(($result['user_firstname'] ?? '') . ' ' . ($result['user_lastname'] ?? ''));
         } catch ( \Throwable $e ) {
-            $this->framework->log('Error getting full name', [ 'error' => $e->getMessage() ]);
+            $this->safeLog('Error getting full name', [ 'error' => $e->getMessage() ]);
             return null;
         }
     }
 
-    public function getDefaultApiRights($pid)
+    /**
+     * Default rights for users without stored rights: the project default, then the system default, then deny.
+     * @return array<string, int>
+     */
+    public function getDefaultApiRights($pid) : array
     {
-        $defaultRights              = $this->getBlankApiRights();
-        $defaultRightsStringProject = $this->framework->getProjectSetting('default-rights-json-project', $pid);
-        $defaultRightsStringSystem  = $this->framework->getSystemSetting('default-rights-json-system');
-        $defaultRightsProject       = json_decode($defaultRightsStringProject, true);
-        $defaultRightsSystem        = json_decode($defaultRightsStringSystem, true);
+        $projectDefaults = $this->decodeRightsJson($this->framework->getProjectSetting(self::DEFAULT_RIGHTS_PROJECT, $pid));
+        $systemDefaults  = $this->decodeRightsJson($this->framework->getSystemSetting(self::DEFAULT_RIGHTS_SYSTEM));
 
-        foreach ( $defaultRights as $methodCode => $value ) {
-            $defaultRights[$methodCode] = $defaultRightsProject[$methodCode] ?? $defaultRightsSystem[$methodCode] ?? $value ?? 0;
+        $defaultRights = [];
+        foreach ( array_keys($this->getBlankApiRights()) as $methodCode ) {
+            $defaultRights[$methodCode] = $this->normalizeRightValue($projectDefaults[$methodCode] ?? $systemDefaults[$methodCode] ?? 0);
         }
         return $defaultRights;
     }
 
-    private function getDefaultApiRightsFromFile($fileId, $project_id = null)
+    /**
+     * @param mixed $value A rights array, or a JSON string encoding one
+     */
+    private function decodeRightsJson($value) : array
     {
-        list( $mimeType, $docName, $fileContent ) = \REDCap::getFile($fileId);
-        $csvImporter                              = new CsvImporter($this, $fileContent, $project_id, true);
-        $csvImporter->parseCsvString();
-        if ( $csvImporter->contentsValid() !== true ) {
-            throw new \Exception('Invalid CSV file: ' . implode(', ', $csvImporter->errorMessages) ?? '');
+        if ( is_string($value) ) {
+            $value = $value === '' ? null : json_decode($value, true);
         }
-        return $csvImporter->cleanContents[0]['permissions'];
+        return is_array($value) ? $value : [];
+    }
+
+    private function isValidRightsJson($value) : bool
+    {
+        if ( !is_string($value) ) {
+            return false;
+        }
+        $decoded = json_decode($value, true);
+        if ( !is_array($decoded) ) {
+            return false;
+        }
+        $methodCodes = array_keys($this->getBlankApiRights());
+        foreach ( $decoded as $methodCode => $right ) {
+            if ( !in_array($methodCode, $methodCodes, true) || !in_array(filter_var($right, FILTER_VALIDATE_INT), [ 0, 1 ], true) ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @return array<string, int> every method code mapped to the 0|1 default that applies */
+    private function effectiveDefaults(array $projectDefaults, array $systemDefaults) : array
+    {
+        $effective = $this->getBlankApiRights();
+        foreach ( array_keys($effective) as $methodCode ) {
+            $effective[$methodCode] = $this->normalizeRightValue($projectDefaults[$methodCode] ?? $systemDefaults[$methodCode] ?? 0);
+        }
+        return $effective;
+    }
+
+    /**
+     * Only an integer 1 (or '1', true) grants a right; anything else denies it.
+     * @param mixed $value
+     */
+    public function normalizeRightValue($value) : int
+    {
+        if ( is_array($value) || is_object($value) ) {
+            return 0;
+        }
+        return filter_var($value, FILTER_VALIDATE_INT) === 1 ? 1 : 0;
     }
 
     private function getBlankApiRights() : array
     {
         $blankRights = [];
         foreach ( ApiUserRights::$methods as $method ) {
-            $blankRights[$method['methodCode'] ?? ''] = 0;
+            $blankRights[$method['methodCode']] = 0;
         }
         return $blankRights;
     }
 
-    public function getTableHeader()
+    public function getMethodLabel(array $method) : string
     {
         global $lang;
-        $header         = "<thead><tr><th rowspan='2'>".$this->framework->tt('username')."</th>";
+        if ( !empty($method['ttCode']) ) {
+            return (string) $this->framework->tt($method['ttCode']);
+        }
+        return (string) ($lang[$method['langCode'] ?? ''] ?? $method['method'] ?? '');
+    }
+
+    public function getAreaLabel(array $method) : string
+    {
+        global $lang;
+        return (string) ($lang[$method['langCodeArea'] ?? ''] ?? $method['area'] ?? '');
+    }
+
+    public function getTableHeader()
+    {
+        $header         = "<thead><tr><th rowspan='2'>" . $this->framework->tt('username') . "</th>";
         $header2        = "";
         $sections       = [];
         $allMethods     = [];
         $allMethodCodes = [];
         $even           = true;
         foreach ( ApiUserRights::$methods as $method ) {
-            $sections[$lang[$method['langCodeArea']]][] = $method;
+            $sections[$this->getAreaLabel($method)][] = $method;
         }
         foreach ( $sections as $section => $methods ) {
             $thisClass = $even ? 'even' : 'odd';
             $even      = !$even;
             $header .= "<th colspan='" . count($methods) . "' class='" . $thisClass . "'>" . $section . "</th>";
             foreach ( $methods as $method ) {
-                $thisMethod       = $lang[$method['langCode']];
+                $thisMethod       = $this->getMethodLabel($method);
                 $allMethods[]     = $thisMethod;
                 $allMethodCodes[] = $method['methodCode'];
                 $header2 .= "<th class='" . $thisClass . " dt-center'>" . $thisMethod . "</th>";
@@ -1099,28 +1344,33 @@ class ApiUserRights extends \ExternalModules\AbstractExternalModule
         ];
     }
 
+    /**
+     * Store a user's API rights. Persists first, then logs what changed.
+     */
     public function saveRights($userToSet, $rights, $project_id)
     {
-        $settingKey     = 'allowed-api-methods-' . $userToSet;
-        $existingRights = $this->framework->getProjectSetting($settingKey, $project_id) ?? [];
-        $changes        = array_diff_assoc($rights ?? [], $existingRights);
+        $userToSet      = strtolower(trim((string) $userToSet));
+        $rights         = is_array($rights) ? $rights : [];
+        $existingRights = $this->getStoredRights($userToSet, $project_id) ?? [];
+        $this->framework->setProjectSetting(self::RIGHTS_SETTING_PREFIX . $userToSet, $rights, $project_id);
+
+        $changes = [];
+        foreach ( $rights as $methodCode => $value ) {
+            if ( !array_key_exists($methodCode, $existingRights) || $this->normalizeRightValue($existingRights[$methodCode]) !== $this->normalizeRightValue($value) ) {
+                $changes[$methodCode] = $value;
+            }
+        }
         if ( !empty($changes) ) {
             $changes['user'] = $userToSet;
             $this->logEvent('API User Rights Changed', [ 'changes' => json_encode($changes, JSON_PRETTY_PRINT) ]);
         }
-        $this->framework->setProjectSetting($settingKey, $rights, $project_id);
     }
 
-    private function validateContent($data)
+    private function saveSnapshot($pid, ?string $groupId = null)
     {
-        return isset($data['content']) && in_array($data['content'] ?? '', ApiUserRights::$contentUsed);
-    }
-
-    private function saveSnapshot($pid)
-    {
-        $rights   = $this->getAllUsers($pid);
+        $rights   = $this->getAllUsers($pid, $groupId);
         $username = $this->framework->getUser()->getUsername();
-        $this->framework->log('rights snapshot', [ 'rights' => json_encode($rights), 'username' => $username ]);
+        $this->framework->log('rights snapshot', [ 'rights' => json_encode($rights), 'username' => $username, 'project_id' => $pid ]);
     }
 
     private function formatDate(string $timestampString, bool $compact = false)
@@ -1130,96 +1380,133 @@ class ApiUserRights extends \ExternalModules\AbstractExternalModule
         return $dateTime->format($format);
     }
 
-    public function getLastSnapshotText()
+    public function getLastSnapshotText($pid = null) : string
     {
-        $result = '';
         try {
-            $pid    = $this->getProject()->getProjectId();
-            $sql    = "SELECT timestamp WHERE project_id = ? AND message = 'rights snapshot' ORDER BY timestamp DESC LIMIT 1";
-            $result = $this->framework->queryLogs($sql, [ $pid ]);
-
-            if ( $result->num_rows === 0 ) {
-                $result = 'never';
-            } else {
-                $snapshot = $result->fetch_assoc();
-                $result   = $this->formatDate($snapshot['timestamp']);
-            }
+            $pid = $pid ?? $this->framework->getProjectId();
+            $sql = "SELECT timestamp WHERE project_id = ? AND message = 'rights snapshot' ORDER BY timestamp DESC LIMIT 1";
+            $row = $this->framework->queryLogs($sql, [ $pid ])->fetch_assoc();
+            return empty($row) ? $this->framework->tt('snapshot_never') : $this->formatDate($row['timestamp']);
         } catch ( \Throwable $e ) {
-            $this->framework->log('Error getting last snapshot', [ 'error' => $e->getMessage() ]);
-            $pid = null;
-        } finally {
-            return $result;
+            $this->safeLog('Error getting last snapshot', [ 'error' => $e->getMessage() ]);
+            return '';
         }
     }
 
-    public function getSnapshotsInfo($pid)
+    /**
+     * Snapshots of the project. Users restricted to a Data Access Group only see snapshots taken by users in it.
+     */
+    public function getSnapshotsInfo($pid, ?string $groupId = null)
     {
-        $sql       = "SELECT timestamp, username, log_id WHERE project_id = ? AND message = 'rights snapshot' ORDER BY timestamp DESC";
-        $q         = $this->framework->queryLogs($sql, [ $pid ]);
-        $snapshots = [];
+        $sql          = "SELECT timestamp, username, log_id WHERE project_id = ? AND message = 'rights snapshot' ORDER BY timestamp DESC";
+        $q            = $this->framework->queryLogs($sql, [ $pid ]);
+        $visibleUsers = $groupId === null ? null : $this->getProjectUsernames($pid, $groupId);
+        $snapshots    = [];
         while ( $row = $q->fetch_assoc() ) {
-            $username    = $row['username'] ?? '';
-            $name        = $this->getFullName($username);
+            $username = $row['username'] ?? '';
+            if ( $visibleUsers !== null && !in_array(strtolower($username), $visibleUsers, true) ) {
+                continue;
+            }
             $snapshots[] = [
                 'ts'          => $row['timestamp'],
                 'tsFormatted' => $this->formatDate($row['timestamp']),
                 'username'    => $username,
-                'name'        => $name,
+                'name'        => $this->getFullName($username) ?? '',
                 'id'          => $row['log_id']
             ];
         }
         return $snapshots;
     }
 
-    private function downloadSnapshot($snapshotId, $pid)
+    private function downloadSnapshot($snapshotId, $pid, ?string $groupId = null) : ?array
     {
-        $sql = "SELECT rights, timestamp WHERE log_id = ? AND project_id = ?";
-        $q   = $this->framework->queryLogs($sql, [ $snapshotId, $pid ]);
-        $row = $q->fetch_assoc();
+        $sql = "SELECT rights, timestamp WHERE log_id = ? AND project_id = ? AND message = 'rights snapshot'";
+        $row = $this->framework->queryLogs($sql, [ $snapshotId, $pid ])->fetch_assoc();
+        if ( empty($row) ) {
+            return null;
+        }
+        $snapshot = json_decode($row['rights'] ?? '[]', true);
+        $snapshot = is_array($snapshot) ? $snapshot : [];
+        // Snapshots taken before version 2.0.0 are keyed by method name
+        $snapshot = array_map(function ($userRow) {
+            return is_array($userRow) && $this->needsConversion($userRow) ? $this->convertRightsFromNamesToCodes($userRow) : $userRow;
+        }, $snapshot);
+        if ( $groupId !== null ) {
+            $visibleUsers = $this->getProjectUsernames($pid, $groupId);
+            $snapshot     = array_values(array_filter($snapshot, function ($userRow) use ($visibleUsers) {
+                return in_array(strtolower((string) ($userRow['username'] ?? '')), $visibleUsers, true);
+            }));
+        }
+        // Only the methods the snapshot recorded, so re-importing it leaves newer methods unchanged
+        $recorded = [];
+        foreach ( $snapshot as $userRow ) {
+            $recorded = array_merge($recorded, array_keys(is_array($userRow) ? $userRow : []));
+        }
+        $methodCodes = array_values(array_intersect(array_column(ApiUserRights::$methods, 'methodCode'), $recorded));
         return [
             'ts'          => $row['timestamp'],
             'tsFormatted' => $this->formatDate($row['timestamp'], true),
-            'snapshot'    => json_decode($row['rights'], true)
+            'snapshot'    => $snapshot,
+            'methodCodes' => $methodCodes
         ];
     }
 
     public function logEvent($message, $params = [])
     {
-        $this->framework->log($message, $params);
-        $paramsString = '';
+        $this->safeLog($message, $params);
+        $lines = [];
         foreach ( $params as $key => $value ) {
-            $paramsString .= $key . ': ' . $value . "
-            ";
+            $lines[] = $key . ': ' . (is_scalar($value) ? $value : json_encode($value));
         }
-        \REDCap::logEvent($message, $paramsString);
+        \REDCap::logEvent($message, implode("\n", $lines));
     }
 
+    /**
+     * Log to the module log without letting a logging failure change the outcome of the caller.
+     */
+    private function safeLog(string $message, array $params = []) : void
+    {
+        try {
+            $this->framework->log($message, $params);
+        } catch ( \Throwable $e ) {
+            // Logging is best-effort (e.g. log() throws for API requests carrying ?NOAUTH)
+        }
+    }
+
+    /**
+     * Rights saved before version 2.0.0 are keyed by method name; convert those keys to method codes.
+     */
     public function convertRightsFromNamesToCodes($rightsToConvert)
     {
         $rights = [];
-        foreach ( $rightsToConvert as $rightName => $value ) {
-            $rights[$this->convertRightNameToCode($rightName)] = $value;
+        foreach ( (is_array($rightsToConvert) ? $rightsToConvert : []) as $key => $value ) {
+            $code                                  = $this->convertRightNameToCode($key);
+            $rights[$code !== '' ? $code : $key] = $value;
         }
         return $rights;
     }
 
     public function convertRightNameToCode($rightName)
     {
-        $method = array_filter(ApiUserRights::$methods, function ($method) use ($rightName) {
-            return $method['method'] === $rightName;
-        });
-        $method = reset($method);
-        return $method['methodCode'] ?? '';
+        foreach ( ApiUserRights::$methods as $method ) {
+            if ( $method['method'] === $rightName ) {
+                return $method['methodCode'];
+            }
+        }
+        return '';
     }
 
     public function needsConversion($rights)
     {
-        $methodNames = array_filter($rights, function ($key) {
-            $methodMatches = array_filter(ApiUserRights::$methods, function ($method) use ($key) {
-                return $method['method'] === $key;
-            });
-            return sizeof($methodMatches) > 0;
-        }, ARRAY_FILTER_USE_KEY);
-        return sizeof($methodNames) > 0;
+        if ( !is_array($rights) ) {
+            return false;
+        }
+        $methodNames = array_column(ApiUserRights::$methods, 'method');
+        foreach ( array_keys($rights) as $key ) {
+            if ( in_array($key, $methodNames, true) ) {
+                return true;
+            }
+        }
+        return false;
     }
 }

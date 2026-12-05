@@ -2,112 +2,86 @@
 
 namespace YaleREDCap\ApiUserRights;
 
+/**
+ * Validates API rights submitted from the rights editor for one project user.
+ */
 class RightsChecker
 {
     private ApiUserRights $module;
     private string $username;
-    private array $methodCodes;
     private array $rightsToCheck;
+    private int $projectId;
+    private array $methodCodes;
+    private ?string $groupId;
+    private array $cleanRights = [];
     public $badMethods = [];
-    public $goodUsers = [];
-    public $goodMethods = [];
     public $badUsers = [];
     public $errorMessages = [];
-    private $valid = true;
-    private bool $default;
-    public function __construct(ApiUserRights $module, string $username, array $rightsToCheck, $default = false)
+
+    public function __construct(ApiUserRights $module, string $username, array $rightsToCheck, int $projectId, ?string $groupId = null)
     {
+        $this->groupId       = $groupId;
         $this->module        = $module;
-        $this->username      = $username;
+        $this->username      = strtolower(trim($username));
         $this->rightsToCheck = $rightsToCheck;
-        $this->methodCodes   = $this->module->getTableHeader()['methodCodes'];
-        $this->default       = $default;
+        $this->projectId     = $projectId;
+        $this->methodCodes   = array_column(ApiUserRights::$methods, 'methodCode');
     }
 
-    private function verifyMethods()
+    public function isValid() : bool
     {
+        $this->badMethods    = [];
+        $this->badUsers      = [];
+        $this->errorMessages = [];
+        $this->cleanRights   = [];
+
+        if ( !$this->module->isProjectUser($this->username, $this->projectId, $this->groupId) ) {
+            $this->badUsers[]      = $this->module->framework->escape($this->username);
+            $this->errorMessages[] = $this->module->framework->tt('invalid_usernames');
+        }
+
+        $submitted = [];
         foreach ( $this->rightsToCheck as $method => $value ) {
             if ( !in_array($method, $this->methodCodes, true) ) {
-                $this->badMethods[] = $this->module->framework->escape($method);
-                $this->valid        = false;
-            } elseif ( in_array($method, $this->goodMethods, true) ) {
-                $this->errorMessages[] = 'Duplicate method: ' . $this->module->framework->escape($method);
-                $this->valid           = false;
-            } else {
-                $this->goodMethods[] = $method;
+                $this->badMethods[] = $this->module->framework->escape((string) $method);
+                continue;
             }
-        }
-    }
-
-    private function verifyValues()
-    {
-        foreach ( $this->rightsToCheck as $method => $value ) {
-            $intValue = (int) $value;
+            $intValue = (is_array($value) || is_object($value)) ? false : filter_var($value, FILTER_VALIDATE_INT);
             if ( !in_array($intValue, [ 0, 1 ], true) ) {
-                $this->errorMessages[] = 'Invalid value for ' . $method . ': ' . $this->module->framework->escape($value);
-                $this->valid           = false;
+                $shownValue            = is_scalar($value) ? (string) $value : gettype($value);
+                $this->errorMessages[] = $this->module->framework->tt('invalid_value', $method, $this->username) . ': ' . $this->module->framework->escape($shownValue);
+                continue;
             }
-        }
-    }
-
-    private function checkUsername()
-    {
-        $username = trim($this->username);
-        if ( empty($username) ) {
-            $this->valid      = false;
-            $this->badUsers[] = $this->module->framework->escape($username);
-        } elseif ( in_array($username, $this->goodUsers, true) ) {
-            $this->errorMessages[] = 'Duplicate username: ' . $this->module->framework->escape($username);
-            $this->valid           = false;
-        } else {
-            $this->goodUsers[] = $username;
-        }
-
-        return $username;
-    }
-
-    private function checkUser($username)
-    {
-        $user       = $this->module->framework->getUser($username);
-        $userRights = $user->getRights();
-        if ( is_null($userRights) ) {
-            $this->badUsers[] = $this->module->framework->escape($username);
-            $this->valid      = false;
-        }
-    }
-
-    public function isValid()
-    {
-        $this->valid = true;
-
-        // Check user
-        if ( !$this->default ) {
-            $thisUsername = $this->checkUsername();
-            $this->checkUser($thisUsername);
-        }
-
-        // Check methods
-        $this->verifyMethods();
-
-        // Check values
-        $this->verifyValues();
-
-        if ( !empty($this->badUsers) ) {
-            $this->errorMessages[] = 'Invalid username';
-            $this->valid           = false;
+            $submitted[$method] = $intValue;
         }
 
         if ( !empty($this->badMethods) ) {
-            $this->errorMessages[] = 'Invalid API methods';
-            $this->valid           = false;
+            $this->errorMessages[] = $this->module->framework->tt('invalid_api_methods');
         }
 
         $this->errorMessages = array_values(array_unique($this->errorMessages));
-        return $this->valid;
+        if ( !empty($this->errorMessages) ) {
+            return false;
+        }
+
+        // Methods not included in the request keep their current value
+        $this->cleanRights = array_merge($this->module->getEffectiveRights($this->username, $this->projectId), $submitted);
+        return true;
     }
 
-    public function getErrorMessages()
+    public function getErrorMessages() : array
     {
         return $this->errorMessages;
+    }
+
+    /** @return array<string, int> every method code mapped to 0|1 (valid only after isValid() returned true) */
+    public function getCleanRights() : array
+    {
+        return $this->cleanRights;
+    }
+
+    public function getUsername() : string
+    {
+        return $this->username;
     }
 }

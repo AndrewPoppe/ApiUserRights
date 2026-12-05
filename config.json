@@ -36,7 +36,7 @@
     "compatibility": {
         "php-version-min": "7.4.0",
         "php-version-max": "",
-        "redcap-version-min": "14.0.2",
+        "redcap-version-min": "14.1.5",
         "redcap-version-max": ""
     }
 }
